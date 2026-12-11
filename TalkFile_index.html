@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>#마차살_트친소</title>
+<style>
+:root{--bg:#18202b;--paper:#e9e4d8;--ink:#18202b;--gold:#d9b45a;--dim:#97a1af}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--paper);font-family:"Apple SD Gothic Neo","Noto Sans KR",sans-serif;line-height:1.6}
+main{max-width:440px;height:100dvh;margin:auto;padding:20px;display:flex;flex-direction:column;gap:14px}
+[hidden]{display:none!important}
+h1{font-size:1.5rem;color:var(--gold)}
+#gate{margin:auto;width:100%;text-align:center;border:2px solid var(--gold);border-bottom:0;border-radius:200px 200px 0 0;padding:80px 24px 32px;display:flex;flex-direction:column;gap:16px}
+.quiz{font-size:1.4rem;letter-spacing:2px}
+input,button{font:inherit;font-size:16px;border-radius:8px;border:0;padding:11px 14px}
+input{background:var(--paper);color:var(--ink);width:100%;min-width:0}
+button{background:var(--gold);color:var(--ink);font-weight:700;cursor:pointer;white-space:nowrap}
+button:disabled,input:disabled{opacity:.5}
+header,#form{display:flex;gap:8px;align-items:center;justify-content:space-between}
+#chat{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
+#log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+#log p{max-width:80%;padding:8px 12px;border-radius:12px;background:#2c3849;align-self:flex-start;overflow-wrap:anywhere}
+#log p.me{align-self:flex-end;background:var(--paper);color:var(--ink)}
+#log p.sys{align-self:center;background:none;color:var(--dim);font-size:.85rem}
+small{color:var(--dim)}
+</style>
+</head>
+<body>
+<main>
+  <form id="gate">
+    <h1>#마차살_트친소</h1>
+    <p>빈칸을 채우시오</p>
+    <p class="quiz">좁은 ■■■ ■■■■</p>
+    <input id="answer" placeholder="빈칸에 들어갈 말" autocomplete="off">
+    <button>입장하기</button>
+    <small id="wrong" aria-live="polite"></small>
+  </form>
+
+  <section id="chat" hidden>
+    <header><h1>#마차살_트친소</h1><button id="next" type="button">다음 사람</button></header>
+    <div id="log" aria-live="polite"></div>
+    <form id="form">
+      <input id="msg" maxlength="300" placeholder="메시지" autocomplete="off" disabled>
+      <button id="send" disabled>보내기</button>
+    </form>
+    <small>전화번호, 주소 같은 개인정보는 보내지 마세요.</small>
+  </section>
+</main>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { initializeAuth, inMemoryPersistence, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getDatabase, ref, push, set, remove, onValue, onChildAdded, onDisconnect, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+// ▼▼▼ 여기를 내 Firebase 설정으로 바꾸기 ▼▼▼
+const firebaseConfig = {
+  apiKey: "AIzaSyD7mp0YjFjtaqbcdbxYD6rc6WYsXnWI8wg",
+  authDomain: "machasal.firebaseapp.com",
+  databaseURL: "https://machasal-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "machasal",
+  storageBucket: "machasal.firebasestorage.app",
+  messagingSenderId: "774880643503",
+  appId: "1:774880643503:web:8917ed85535ad39db4475a"
+};
+// ▲▲▲
+
+const $ = id => document.getElementById(id);
+let db, auth, uid, roomId, round = 0, offs = [];
+
+function say(text, cls = "sys") {
+  const p = document.createElement("p");
+  p.className = cls;
+  p.textContent = text;
+  $("log").append(p);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+function canType(on) {
+  $("msg").disabled = $("send").disabled = !on;
+}
+function leave() {
+  offs.forEach(off => off());
+  offs = [];
+  canType(false);
+  if (!roomId) return;
+  const room = ref(db, "rooms/" + roomId);
+  onDisconnect(room).cancel();
+  remove(room).catch(() => {});
+  roomId = null;
+}
+
+async function match() {
+  const my = ++round;
+  $("next").disabled = true;
+  leave();
+  $("log").textContent = "";
+  say("상대를 찾는 중...");
+  try {
+    if (!uid) uid = (await signInAnonymously(auth)).user.uid;
+    const waiting = ref(db, "waiting");
+    await onDisconnect(waiting).cancel();
+
+    // 내 방을 먼저 만들기
+    const mine = push(ref(db, "rooms")).key;
+    await set(ref(db, `rooms/${mine}/members/${uid}`), true);
+    await onDisconnect(ref(db, "rooms/" + mine)).remove();
+
+    // 기다리는 사람이 있으면 데려오고, 없으면 내가 대기
+    let other = null;
+    await runTransaction(waiting, cur => {
+      if (cur && cur.uid !== uid) { other = cur; return null; }
+      other = null;
+      return { uid, room: mine };
+    }, { applyLocally: false });
+
+    if (other) {
+      await onDisconnect(ref(db, "rooms/" + mine)).cancel();
+      await remove(ref(db, "rooms/" + mine));
+      roomId = other.room;
+      await set(ref(db, `rooms/${roomId}/members/${uid}`), true);
+      await onDisconnect(ref(db, "rooms/" + roomId)).remove();
+    } else {
+      roomId = mine;
+      await onDisconnect(waiting).remove();
+    }
+    listen(my, !!other);
+  } catch (e) {
+    console.error(e);
+    say("연결에 실패했어요. Firebase 설정을 확인하거나 새로고침해 주세요.");
+  }
+  $("next").disabled = false;
+}
+
+function listen(my, joined) {
+  let connected = false;
+  offs.push(onValue(ref(db, `rooms/${roomId}/members`), snap => {
+    if (my !== round) return;
+    const count = snap.size;
+    if (!connected && count >= 2) {
+      connected = true;
+      onDisconnect(ref(db, "waiting")).cancel();
+      $("log").textContent = "";
+      say("연결됐어요! 반갑게 인사해 보세요.");
+      canType(true);
+      offs.push(onChildAdded(ref(db, `rooms/${roomId}/messages`), m => {
+        const v = m.val();
+        say(v.text, v.uid === uid ? "me" : "");
+      }));
+    } else if (connected && count < 2) {
+      leave();
+      say("상대가 나갔어요. '다음 사람'을 눌러 주세요.");
+    } else if (joined && count < 2) {
+      setTimeout(match, 500); // 그새 상대가 나간 경우
+    }
+  }, () => {
+    if (my !== round) return;
+    leave();
+    say("상대가 나갔어요. '다음 사람'을 눌러 주세요.");
+  }));
+}
+
+$("gate").onsubmit = e => {
+  e.preventDefault();
+  if ($("answer").value.replace(/[\s.!]/g, "") !== "문으로들어가라") {
+    $("wrong").textContent = "문이 열리지 않아요. 다시 생각해 보세요.";
+    return;
+  }
+  $("gate").hidden = true;
+  $("chat").hidden = false;
+  try {
+    const app = initializeApp(firebaseConfig);
+    auth = initializeAuth(app, { persistence: inMemoryPersistence });
+    db = getDatabase(app);
+    match();
+  } catch (err) {
+    console.error(err);
+    say("Firebase 설정값을 먼저 넣어 주세요.");
+  }
+};
+$("next").onclick = match;
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const text = $("msg").value.trim();
+  if (!text || !roomId) return;
+  $("msg").value = "";
+  push(ref(db, `rooms/${roomId}/messages`), { uid, text }).catch(() => say("전송에 실패했어요."));
+};
+</script>
+</body>
+</html>
